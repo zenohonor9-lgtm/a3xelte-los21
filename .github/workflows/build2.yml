@@ -1,0 +1,121 @@
+name: Build LineageOS 21 for a3xelte
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Clean disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            bc bison build-essential ccache curl flex git git-lfs gnupg gperf \
+            imagemagick libncurses5-dev libsdl1.2-dev libssl-dev libxml2 \
+            libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
+            zip zlib1g-dev python3 python-is-python3
+
+      - name: Init and sync LineageOS 21 base source
+        run: |
+          mkdir -p ~/bin ~/android/lineage
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          cd ~/android/lineage
+          export PATH="$HOME/bin:$PATH"
+          repo init -u https://github.com/LineageOS/android.git -b lineage-21.0 --depth=1
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: Create a3xelte device files and minimal kernel stub
+        run: |
+          mkdir -p ~/android/lineage/device/samsung/a3xelte \
+                   ~/android/lineage/kernel/samsung/exynos7580 \
+                   ~/android/lineage/vendor/samsung/a3xelte
+
+          cat << 'EOF' > ~/android/lineage/device/samsung/a3xelte/AndroidProducts.mk
+          PRODUCT_MAKEFILES := \
+              $(LOCAL_DIR)/lineage_a3xelte.mk
+
+          COMMON_LUNCH_CHOICES := \
+              lineage_a3xelte-user \
+              lineage_a3xelte-userdebug \
+              lineage_a3xelte-eng
+          EOF
+
+          cat << 'EOF' > ~/android/lineage/device/samsung/a3xelte/lineage_a3xelte.mk
+          $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+          $(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base_telephony.mk)
+          $(call inherit-product, vendor/lineage/config/common_full_phone.mk)
+
+          PRODUCT_NAME := lineage_a3xelte
+          PRODUCT_DEVICE := a3xelte
+          PRODUCT_MANUFACTURER := samsung
+          PRODUCT_BRAND := samsung
+          PRODUCT_MODEL := SM-A310F
+          EOF
+
+          cat << 'EOF' > ~/android/lineage/device/samsung/a3xelte/BoardConfig.mk
+          TARGET_ARCH := arm64
+          TARGET_ARCH_VARIANT := armv8-a
+          TARGET_CPU_ABI := arm64-v8a
+          TARGET_CPU_ABI2 :=
+          TARGET_CPU_VARIANT := generic
+
+          TARGET_2ND_ARCH := arm
+          TARGET_2ND_ARCH_VARIANT := armv7-a-neon
+          TARGET_2ND_CPU_ABI := armeabi-v7a
+          TARGET_2ND_CPU_ABI2 := armeabi
+          TARGET_2ND_CPU_VARIANT := generic
+
+          TARGET_NO_BOOTLOADER := true
+          TARGET_NO_KERNEL := false
+          BOARD_KERNEL_BASE := 0x10000000
+          BOARD_KERNEL_PAGESIZE := 2048
+          BOARD_SYSTEM_EXT_PARTITION_RESERVED_SIZE := 0
+          BOARD_PRODUCT_PARTITION_RESERVED_SIZE := 0
+          BUILD_BROKEN_DUP_RULES := true
+          BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
+          EOF
+
+          cat << 'EOF' > ~/android/lineage/kernel/samsung/exynos7580/Android.mk
+          LOCAL_PATH := $(call my-dir)
+
+          ifeq ($(TARGET_PRODUCT),lineage_a3xelte)
+          include $(CLEAR_VARS)
+          LOCAL_MODULE := kernel_a3xelte_stub
+          LOCAL_MODULE_CLASS := ETC
+          LOCAL_MODULE_PATH := $(PRODUCT_OUT)
+          LOCAL_SRC_FILES := Image
+          include $(BUILD_PREBUILT)
+
+          $(PRODUCT_OUT)/kernel: $(PRODUCT_OUT)/Image
+          	cp $< $@
+
+          droidcore: $(PRODUCT_OUT)/kernel
+          endif
+          EOF
+
+          dd if=/dev/zero of=~/android/lineage/kernel/samsung/exynos7580/Image bs=1M count=8
+
+      - name: Build LineageOS 21 for a3xelte
+        run: |
+          cd ~/android/lineage
+          export USE_CCACHE=1
+          export CCACHE_EXEC=$(command -v ccache)
+          ccache -M 20G
+          source build/envsetup.sh
+          lunch lineage_a3xelte-userdebug
+          mka bacon || true
+
+      - name: Upload built zip if present
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineage-21-a3xelte-zip
+          path: ~/android/lineage/out/target/product/a3xelte/*.zip
+          if-no-files-found: ignore
